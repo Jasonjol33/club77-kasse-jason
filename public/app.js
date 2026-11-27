@@ -582,6 +582,7 @@
       kv.append(h('div', null, 'Storniert von: ', h('b', null, inv.createdByName)));
       kv.append(h('div', null, 'Grund: ', h('b', null, inv.stornoReason)));
     }
+    if (inv.isTest) kv.append(h('div', { style: 'color:var(--pink)' }, '🧪 ', h('b', null, 'Testkauf'), ' – zählt nicht im Umsatz'));
     if (inv.stornoNumber) kv.append(h('div', { style: 'color:var(--red)' }, '⚠️ Storniert durch ', h('b', null, inv.stornoNumber)));
     nodes.push(kv);
 
@@ -610,18 +611,20 @@
     if (admin && !isStorno && !inv.stornoNumber && !opt.receipt) {
       const ta = h('textarea', { maxlength: '300', placeholder: 'Storno-Grund (Pflicht, mind. 5 Zeichen)', 'aria-label': 'Storno-Grund' });
       const msg = h('div', { class: 'msg err', role: 'alert' });
+      const testCb = h('input', { type: 'checkbox', id: 'stornoTest' });
+      const testLbl = h('label', { for: 'stornoTest', style: 'display:flex;gap:8px;align-items:center;margin:6px 0;cursor:pointer' }, testCb, 'Testkauf (Rechnung und Storno zählen nicht im Umsatz)');
       const go = h('button', { class: 'btn danger sm', type: 'button' }, '↩️ Stornobuchung erstellen');
       go.addEventListener('click', async () => {
         if (ta.value.trim().length < 5) { msg.textContent = 'Bitte einen Grund angeben (mind. 5 Zeichen).'; return; }
         if (!confirm(`Rechnung ${inv.number} wirklich stornieren? Die Originalrechnung bleibt unverändert erhalten, es wird eine Stornobuchung erstellt.`)) return;
         go.disabled = true;
         try {
-          const r = await api(`/api/invoices/${inv.id}/storno`, { method: 'POST', body: { reason: ta.value } });
+          const r = await api(`/api/invoices/${inv.id}/storno`, { method: 'POST', body: { reason: ta.value, test: testCb.checked } });
           showInvoice(r.invoice);
           refreshAfterChange();
         } catch (e) { msg.textContent = e.message; go.disabled = false; }
       });
-      nodes.push(h('div', { class: 'stornobox' }, h('b', null, 'Stornieren'), ta, msg, go));
+      nodes.push(h('div', { class: 'stornobox' }, h('b', null, 'Stornieren'), ta, testLbl, msg, go));
     }
     nodes.push(h('div', { class: 'dlgfoot' },
       h('button', { class: 'btn sm', type: 'button', onclick: closeDialog }, 'Schließen')));
@@ -685,7 +688,8 @@
       const body = $('#invBody');
       for (const r of list.invoices) {
         const storno = r.kind === 'storno';
-        const status = storno ? h('span', { class: 'badge bad' }, 'Storno zu ' + r.refNumber)
+        const status = r.isTest ? h('span', { class: 'badge bad' }, '🧪 Testkauf' + (storno ? ' (Storno zu ' + r.refNumber + ')' : ''))
+          : storno ? h('span', { class: 'badge bad' }, 'Storno zu ' + r.refNumber)
           : r.stornoNumber ? h('span', { class: 'badge bad' }, 'Storniert (' + r.stornoNumber + ')')
           : h('span', { class: 'badge good' }, 'OK');
         const tr = h('tr', { class: 'click' + (storno ? ' storno' : ''), tabindex: '0' },

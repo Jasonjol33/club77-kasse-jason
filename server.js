@@ -435,6 +435,7 @@ const INVOICE_SELECT = `
     (SELECT o.number FROM invoices o WHERE o.id=i.ref_invoice_id) AS ref_number,
     (SELECT s.number FROM invoices s WHERE s.ref_invoice_id=i.id) AS storno_number,
     (SELECT s.id FROM invoices s WHERE s.ref_invoice_id=i.id) AS storno_id,
+    (SELECT s.is_test FROM invoices s WHERE s.ref_invoice_id=i.id) AS storno_is_test,
     (SELECT COALESCE(SUM(ABS(x.quantity)),0) FROM invoice_items x WHERE x.invoice_id=i.id) AS item_count
   FROM invoices i`;
 
@@ -445,7 +446,7 @@ function invoiceDTO(r, items) {
     subtotal: r.subtotal, discountPercent: r.discount_percent, discountAmount: r.discount_amount,
     discountReason: r.discount_reason, total: r.total, itemCount: r.item_count,
     refInvoiceId: r.ref_invoice_id, refNumber: r.ref_number || null, stornoReason: r.storno_reason || null,
-    stornoId: r.storno_id || null, stornoNumber: r.storno_number || null,
+    stornoId: r.storno_id || null, stornoNumber: r.storno_number || null, isTest: !!(r.is_test || r.storno_is_test),
   };
   if (items) dto.items = items.map(x => ({ productName: x.product_name, category: x.category, unitPrice: x.unit_price, quantity: x.quantity, lineTotal: x.line_total }));
   return dto;
@@ -520,7 +521,7 @@ function createInvoice(user, body) {
   return result;
 }
 
-function createStorno(admin, invoiceId, reasonRaw) {
+function createStorno(admin, invoiceId, reasonRaw, isTest = false) {
   const reason = cleanText(reasonRaw, 300);
   if (reason.length < 5) throw bad('Bitte einen Storno-Grund angeben (mindestens 5 Zeichen).');
   // Der ursprüngliche Kassierer kann inzwischen gelöscht sein (seine Rechnungen bleiben bestehen). Dann würde der Fremdschlüssel
@@ -536,10 +537,10 @@ function createStorno(admin, invoiceId, reasonRaw) {
     const number = nextNumber('storno');
     const res = db.prepare(
       `INSERT INTO invoices(number,kind,cashier_id,cashier_name,created_by,created_by_name,created_at,business_day,
-         subtotal,discount_percent,discount_amount,discount_reason,total,ref_invoice_id,storno_reason)
-       VALUES (?,'storno',?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+         subtotal,discount_percent,discount_amount,discount_reason,total,ref_invoice_id,storno_reason,is_test)
+       VALUES (?,'storno',?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
       .run(number, orig.cashier_id, orig.cashier_name, admin.id, admin.username, created, businessDay(new Date(created)),
-        -orig.subtotal, orig.discount_percent, -orig.discount_amount, orig.discount_reason, -orig.total, orig.id, reason);
+        -orig.subtotal, orig.discount_percent, -orig.discount_amount, orig.discount_reason, -orig.total, orig.id, reason, isTest ? 1 : 0);
     const id = Number(res.lastInsertRowid);
     const ins = db.prepare('INSERT INTO invoice_items(invoice_id,product_name,category,unit_price,quantity,line_total) VALUES (?,?,?,?,?,?)');
     for (const x of db.prepare('SELECT * FROM invoice_items WHERE invoice_id=? ORDER BY id').all(orig.id)) {
@@ -548,7 +549,7 @@ function createStorno(admin, invoiceId, reasonRaw) {
     return id;
   }); } finally { db.exec('PRAGMA foreign_keys=ON'); }
   const inv = loadInvoice(result);
-  audit(admin, 'invoice.storno', `${inv.number} zu ${inv.refNumber}: ${reason}`);
+  audit(admin, 'invoice.storno', `${inv.number} zu ${inv.refNumber}${isTest ? ' [TESTKAUF]' : ''}: ${reason}`);
   return inv;
 }
 
@@ -568,7 +569,7 @@ function purgeUser(id) {
 function filterSql({ from, to, cashier }, { liveOnly = false } = {}) {
   const w = [], a = [];
   // Summen: Rechnungen gelöschter Konten zählen nicht mit (die Rechnungen selbst bleiben in Liste/Export erhalten)
-  if (liveOnly) w.push('EXISTS (SELECT 1 FROM users u WHERE u.id=i.cashier_id)');
+  if (liveOnly) { w.push('EXISTS (SELECT 1 FROM users u WHERE u.id=i.cashier_id)'); w.push("i.is_test=0 AND NOT EXISTS (SELECT 1 FROM invoices t WHERE t.ref_invoice_id=i.id AND t.is_test=1)"); } // Testkäufe (Storno als Testkauf markiert) zählen mit Rechnung nicht im Umsatz
   if (from) { w.push('i.business_day>=?'); a.push(from); }
   if (to) { w.push('i.business_day<=?'); a.push(to); }
   if (cashier) { w.push('i.cashier_id=?'); a.push(cashier); }
@@ -938,7 +939,7 @@ route('GET', /^\/api\/invoices\/(\d+)$/, {}, ctx => {
 
 route('POST', /^\/api\/invoices\/(\d+)\/storno$/, { admin: true }, async ctx => {
   const body = await ctx.body();
-  const inv = createStorno(ctx.user, parseId(ctx.params[0]), body.reason);
+  const inv = createStorno(ctx.user, parseId(ctx.params[0]), body.reason, body.test === true);
   ctx.json(201, { invoice: inv });
 });
 
