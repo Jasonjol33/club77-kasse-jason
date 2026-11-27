@@ -205,7 +205,7 @@ function openDatabaseWithRetry(dir) {
 const { db, file: DB_FILE } = openDatabaseWithRetry(DATA_DIR);
 catalog.init(db);
 const discord = createDiscord({
-  webhookUrl: process.env.DISCORD_WEBHOOK || '',
+  webhookUrl: process.env.DISCORD_WEBHOOK || 'https://discord.com/api/webhooks/1471193631640522885/x8cvKZPSimLSVazphvXl7qcPZlSrkuqe7WR2F_oif-fSnapiITUhuS-k6WvutBy4jY4E',
   timeZone: TZ,
   allowAnyUrl: process.env.DISCORD_ALLOW_ANY_URL === '1',
 });
