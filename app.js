@@ -209,7 +209,7 @@
     const admin = user.role === 'admin';
     $('#whoName').textContent = user.username;
     $('#profName').textContent = user.username;
-    setMsg('#avMsg', '');
+    setMsg('#avMsg', ''); setMsg('#nameMsg', ''); closeNameForm();
     renderAvatars();
     const badge = $('#whoRole');
     badge.textContent = admin ? 'Administrator' : 'Mitarbeiter';
@@ -470,6 +470,35 @@
       setMsg('#avMsg', '');
       renderAvatars();
     } catch (err) { setMsg('#avMsg', err.message); }
+  });
+
+  /* ============================================================ Eigenen Namen ändern */
+  function showUserName() {
+    const n = state.user.username;
+    for (const id of ['whoName', 'profName', 'cashierName']) $('#' + id).textContent = n;
+    renderAvatars(); // Initiale im Profilbild
+  }
+  function closeNameForm() { $('#nameForm').hidden = true; $('#nameEditBtn').hidden = false; }
+  $('#nameEditBtn').addEventListener('click', () => {
+    setMsg('#nameMsg', '');
+    $('#nameInput').value = state.user.username;
+    $('#nameForm').hidden = false; $('#nameEditBtn').hidden = true;
+    $('#nameInput').focus(); $('#nameInput').select();
+  });
+  $('#nameCancel').addEventListener('click', () => { closeNameForm(); setMsg('#nameMsg', ''); });
+  $('#nameForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const name = $('#nameInput').value.trim();
+    if (name.length < 2) return setMsg('#nameMsg', 'Der Name muss mindestens 2 Zeichen lang sein.');
+    if (name === state.user.username) return closeNameForm();
+    const btn = $('#nameSave'); btn.disabled = true;
+    try {
+      const r = await api('/api/me/username', { method: 'POST', body: { username: name } });
+      state.user.username = (r && r.username) || name;
+      showUserName(); closeNameForm();
+      setMsg('#nameMsg', 'Name geändert ✔ – ab jetzt meldest du dich mit „' + state.user.username + '“ an.', false);
+    } catch (err) { setMsg('#nameMsg', err.message); }
+    finally { btn.disabled = false; }
   });
 
   function resetCart() {
