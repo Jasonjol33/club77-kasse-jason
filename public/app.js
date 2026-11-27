@@ -209,7 +209,7 @@
     const admin = user.role === 'admin';
     $('#whoName').textContent = user.username;
     $('#profName').textContent = user.username;
-    setMsg('#avMsg', '');
+    setMsg('#avMsg', ''); setMsg('#nameMsg', ''); closeNameForm();
     renderAvatars();
     const badge = $('#whoRole');
     badge.textContent = admin ? 'Administrator' : 'Mitarbeiter';
@@ -472,6 +472,35 @@
     } catch (err) { setMsg('#avMsg', err.message); }
   });
 
+  /* ============================================================ Eigenen Namen ändern */
+  function showUserName() {
+    const n = state.user.username;
+    for (const id of ['whoName', 'profName', 'cashierName']) $('#' + id).textContent = n;
+    renderAvatars(); // Initiale im Profilbild
+  }
+  function closeNameForm() { $('#nameForm').hidden = true; $('#nameEditBtn').hidden = false; }
+  $('#nameEditBtn').addEventListener('click', () => {
+    setMsg('#nameMsg', '');
+    $('#nameInput').value = state.user.username;
+    $('#nameForm').hidden = false; $('#nameEditBtn').hidden = true;
+    $('#nameInput').focus(); $('#nameInput').select();
+  });
+  $('#nameCancel').addEventListener('click', () => { closeNameForm(); setMsg('#nameMsg', ''); });
+  $('#nameForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const name = $('#nameInput').value.trim();
+    if (name.length < 2) return setMsg('#nameMsg', 'Der Name muss mindestens 2 Zeichen lang sein.');
+    if (name === state.user.username) return closeNameForm();
+    const btn = $('#nameSave'); btn.disabled = true;
+    try {
+      const r = await api('/api/me/username', { method: 'POST', body: { username: name } });
+      state.user.username = (r && r.username) || name;
+      showUserName(); closeNameForm();
+      setMsg('#nameMsg', 'Name geändert ✔ – ab jetzt meldest du dich mit „' + state.user.username + '“ an.', false);
+    } catch (err) { setMsg('#nameMsg', err.message); }
+    finally { btn.disabled = false; }
+  });
+
   function resetCart() {
     state.cart.clear();
     $('#rabatt').value = 0;
@@ -511,10 +540,24 @@
       const s = await api('/api/stats?from=today&to=today&cashier=' + state.user.id);
       $('#dailyDay').textContent = '(Geschäftstag ' + fmtDay(s.today) + ')';
       box.textContent = '';
-      for (const p of s.products) box.append(h('div', null, `• ${fmt(p.qty)}× ${p.name} = ${fmt(p.total)} €`));
+      for (const p of s.products) {
+        const rm = h('button', { type: 'button', class: 'rmx', title: 'Menge entfernen', 'aria-label': p.name + ' entfernen' }, '✖');
+        rm.addEventListener('click', () => removeFromDaily(p));
+        box.append(h('div', { class: 'dailyRow' }, h('span', null, `• ${fmt(p.qty)}× ${p.name} = ${fmt(p.total)} €`), rm));
+      }
       if (s.summary.discounts > 0) box.append(h('div', { style: 'color:var(--pink)' }, `• 🎁 Rabatte = −${fmt(s.summary.discounts)} €`));
       box.append(h('div', { style: 'margin-top:10px;font-weight:800;color:var(--pink)' }, 'Gesamt: ' + fmt(s.summary.revenue) + ' €'));
     } catch (e) { box.textContent = 'Konnte nicht geladen werden: ' + e.message; }
+  }
+  async function removeFromDaily(p) {
+    const raw = prompt(`Welche Menge von „${p.name}“ entfernen?\n(1 bis ${p.qty})`, '1');
+    if (raw === null) return;
+    const q = Number(String(raw).trim());
+    if (!Number.isInteger(q) || q < 1 || q > p.qty) { alert(`Bitte eine ganze Zahl von 1 bis ${p.qty} eingeben.`); return; }
+    if (!confirm(`${q}× ${p.name} wirklich aus dem Tagesumsatz entfernen?`)) return;
+    try { await api('/api/corrections', { method: 'POST', body: { name: p.name, quantity: q } }); }
+    catch (e) { alert('Entfernen fehlgeschlagen: ' + e.message); }
+    loadDaily();
   }
   $('#refreshDaily').addEventListener('click', loadDaily);
 

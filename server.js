@@ -170,24 +170,6 @@ const DC_REDIRECT = PUBLIC_URL + '/api/auth/discord/callback';
 // Nur mit DISCORD_AUTO_CREATE=on wird wieder beim ersten Discord-Login automatisch ein Konto angelegt.
 const DC_AUTO_CREATE = (process.env.DISCORD_AUTO_CREATE || 'off').toLowerCase() === 'on';
 
-function dbDiagnose(dir) {
-  const out = s => console.error('[db-diagnose] ' + s);
-  try {
-    for (const f of fs.readdirSync(dir)) {
-      try { const st = fs.statSync(path.join(dir, f)); out(`${f}: ${st.isDirectory() ? 'Ordner' : st.size + ' Bytes'} uid=${st.uid} gid=${st.gid} mode=${(st.mode & 0o777).toString(8)}`); }
-      catch (e) { out(`${f}: Fehler ${e.message}`); }
-    }
-    out('Inhalt gelesen (' + fs.readdirSync(dir).length + ' Einträge)');
-  } catch (e) { out('Ordner lesen: ' + e.message); }
-  try { const t = path.join(dir, '.schreibtest-' + process.pid); fs.writeFileSync(t, 'x'); fs.unlinkSync(t); out('Schreibtest in ' + dir + ': OK'); }
-  catch (e) { out('Schreibtest in ' + dir + ': FEHLER ' + e.message); }
-  try { out('Mount: ' + (fs.readFileSync('/proc/mounts', 'utf8').split('\n').filter(l => l.includes(' ' + dir + ' ')).join(' || ') || 'kein eigener Mount für ' + dir)); }
-  catch (e) { out('Mounts: ' + e.message); }
-  try {
-    const procs = fs.readdirSync('/proc').filter(n => /^\d+$/.test(n)).map(n => { try { return n + ':' + fs.readFileSync('/proc/' + n + '/cmdline', 'utf8').replace(/\0/g, ' ').trim(); } catch { return null; } }).filter(Boolean);
-    out('Prozesse: ' + procs.join(' | '));
-  } catch (e) { out('Prozesse: ' + e.message); }
-}
 function openDatabaseWithRetry(dir) {
   const MAX = 20;
   for (let i = 1; ; i++) {
@@ -195,7 +177,6 @@ function openDatabaseWithRetry(dir) {
     catch (e) {
       let info = '';
       try { const st = fs.statSync(dir); info = ` | ${dir}: uid=${st.uid} gid=${st.gid} mode=${(st.mode & 0o777).toString(8)} | Prozess uid=${process.getuid()} gid=${process.getgid()}`; } catch (e2) { info = ' | ' + dir + ': ' + e2.message; }
-      if (i === 1) dbDiagnose(dir);
       if (i >= MAX || !/unable to open|locked|busy/i.test(String(e && e.message))) throw e;
       console.error(`[db] Öffnen fehlgeschlagen (${e.message})${info} – neuer Versuch ${i}/${MAX} in 3 s`);
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000);
@@ -205,7 +186,7 @@ function openDatabaseWithRetry(dir) {
 const { db, file: DB_FILE } = openDatabaseWithRetry(DATA_DIR);
 catalog.init(db);
 const discord = createDiscord({
-  webhookUrl: process.env.DISCORD_WEBHOOK || 'https://discord.com/api/webhooks/1471193631640522885/x8cvKZPSimLSVazphvXl7qcPZlSrkuqe7WR2F_oif-fSnapiITUhuS-k6WvutBy4jY4E',
+  webhookUrl: process.env.DISCORD_WEBHOOK || '',
   timeZone: TZ,
   allowAnyUrl: process.env.DISCORD_ALLOW_ANY_URL === '1',
 });
@@ -605,6 +586,26 @@ function computeStats(f, withCashiers) {
       GROUP BY it.category, it.product_name HAVING SUM(it.quantity)<>0`).all(...args)
     .map(p => ({ category: p.category, name: p.name, qty: p.qty, total: p.total }))
     .sort((a, b) => catalog.orderOf(a.name) - catalog.orderOf(b.name));
+  // Korrekturen (entfernte Mengen) fließen in Produktliste und Umsatz ein
+  const cw = [], ca = [];
+  cw.push('EXISTS (SELECT 1 FROM users u WHERE u.id=c.cashier_id)');
+  if (f.from) { cw.push('c.business_day>=?'); ca.push(f.from); }
+  if (f.to) { cw.push('c.business_day<=?'); ca.push(f.to); }
+  if (f.cashier) { cw.push('c.cashier_id=?'); ca.push(f.cashier); }
+  const cwhere = 'WHERE ' + cw.join(' AND ');
+  const corr = db.prepare(`SELECT c.category category, c.product_name name, SUM(c.quantity) qty, SUM(c.line_total) total FROM corrections c ${cwhere} GROUP BY c.category, c.product_name`).all(...ca);
+  if (corr.length) {
+    const map = new Map(products.map(p => [p.category + '\u0000' + p.name, p]));
+    for (const c of corr) {
+      const k = c.category + '\u0000' + c.name;
+      const p = map.get(k);
+      if (p) { p.qty += c.qty; p.total += c.total; }
+      else { const np = { category: c.category, name: c.name, qty: c.qty, total: c.total }; map.set(k, np); products.push(np); }
+      summary.revenue += c.total; summary.gross += c.total;
+    }
+    for (let i = products.length - 1; i >= 0; i--) if (products[i].qty === 0) products.splice(i, 1);
+    products.sort((a, b) => catalog.orderOf(a.name) - catalog.orderOf(b.name));
+  }
   const out = { summary: { ...summary }, products };
   if (withCashiers) {
     const rows = new Map(db.prepare(
@@ -612,6 +613,9 @@ function computeStats(f, withCashiers) {
               SUM(i.kind='invoice') invoiceCount, SUM(i.kind='storno') stornoCount
          FROM invoices i ${where} GROUP BY i.cashier_id`).all(...args).map(r => [r.id, r]));
     const mk = (u, r) => ({ id: u.id, username: u.username, role: u.role, active: !!u.active, archived: !!u.archived, revenue: r.revenue || 0, discounts: r.discounts || 0, invoiceCount: r.invoiceCount || 0, stornoCount: r.stornoCount || 0 });
+    for (const c of db.prepare(`SELECT c.cashier_id id, SUM(c.line_total) total FROM corrections c ${cwhere} GROUP BY c.cashier_id`).all(...ca)) {
+      const r = rows.get(c.id); if (r) r.revenue = (r.revenue || 0) + c.total; else rows.set(c.id, { id: c.id, revenue: c.total });
+    }
     const live = db.prepare('SELECT id, username, role, active, archived FROM users WHERE archived=0 ORDER BY username_lower').all();
     // Gelöschte Konten tauchen hier nicht mehr auf und zählen auch in keiner Summe mit (siehe filterSql)
     out.byCashier = live.map(u => mk(u, rows.get(u.id) || {}));
@@ -936,6 +940,28 @@ route('POST', /^\/api\/invoices\/(\d+)\/storno$/, { admin: true }, async ctx => 
   const body = await ctx.body();
   const inv = createStorno(ctx.user, parseId(ctx.params[0]), body.reason);
   ctx.json(201, { invoice: inv });
+});
+
+/** Entfernt eine Menge eines Produkts aus dem eigenen Tagesumsatz des heutigen Geschäftstags (als Korrekturbuchung, nachvollziehbar im Audit-Log). */
+route('POST', /^\/api\/corrections$/, {}, async ctx => {
+  const body = await ctx.body();
+  const name = typeof body.name === 'string' ? body.name : '';
+  const qty = body.quantity;
+  if (!Number.isInteger(qty) || qty < 1) throw bad('Bitte eine ganze Menge von mindestens 1 angeben.');
+  const today = businessDay();
+  const result = transaction(db, () => {
+    const stats = computeStats({ from: today, to: today, cashier: ctx.user.id }, false);
+    const p = stats.products.find(x => x.name === name);
+    if (!p) throw bad('Dieses Produkt ist heute nicht im Umsatz.');
+    if (qty > p.qty) throw bad(`Es sind nur ${p.qty}× „${p.name}“ im Tagesumsatz.`);
+    const unit = Math.round(p.total / p.qty);
+    const line = p.qty === qty ? p.total : unit * qty;
+    db.prepare('INSERT INTO corrections(cashier_id,cashier_name,business_day,product_name,category,unit_price,quantity,line_total,created_at) VALUES (?,?,?,?,?,?,?,?,?)')
+      .run(ctx.user.id, ctx.user.username, today, p.name, p.category, unit, -qty, -line, nowIso());
+    return { name: p.name, quantity: qty, amount: line };
+  });
+  audit(ctx.user, 'umsatz.correction', `${result.quantity}× ${result.name} (−${result.amount} €) am ${today}`, ctx.ip);
+  ctx.json(201, { ok: true, ...result });
 });
 
 route('GET', /^\/api\/stats$/, {}, ctx => {

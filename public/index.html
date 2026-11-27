@@ -303,6 +303,9 @@ hr{
 .msg{ margin-top:12px; font-weight:600; min-height:1.2em; }
 .msg.err{ color:var(--red); }
 .msg.ok{ color:var(--green); }
+.dailyRow{ display:flex; align-items:center; justify-content:space-between; gap:10px; padding:2px 0; }
+.rmx{ border:1px solid var(--line); background:rgba(255,255,255,.05); color:var(--red,#ff6d78); border-radius:8px; min-width:32px; min-height:30px; cursor:pointer; font-size:14px; line-height:1; }
+.rmx:hover{ border-color:var(--red,#ff6d78); }
 .hint{ color:var(--mut); font-size:14px; line-height:1.5; }
 
 .topbar{
@@ -596,6 +599,15 @@ h3{ font-size:18px; letter-spacing:.2px; }
         <button class="btn off sm" id="avDel" type="button" hidden>Entfernen</button>
       </div>
       <div class="msg" id="avMsg" role="status"></div>
+      <div class="profRow">
+        <button class="btn off sm" id="nameEditBtn" type="button">✏️ Namen ändern</button>
+      </div>
+      <form id="nameForm" class="profRow" hidden autocomplete="off">
+        <input class="input" id="nameInput" type="text" maxlength="30" minlength="2" required aria-label="Neuer Name" placeholder="Neuer Name" style="flex:1;min-width:0">
+        <button class="btn sm" id="nameSave" type="submit">Speichern</button>
+        <button class="btn off sm" id="nameCancel" type="button">Abbrechen</button>
+      </form>
+      <div class="msg" id="nameMsg" role="status"></div>
       <hr>
       <div class="profBtns">
         <button class="btn off sm" id="discordBtn" hidden>💬 Discord verknüpfen</button>
