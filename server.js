@@ -170,6 +170,24 @@ const DC_REDIRECT = PUBLIC_URL + '/api/auth/discord/callback';
 // Nur mit DISCORD_AUTO_CREATE=on wird wieder beim ersten Discord-Login automatisch ein Konto angelegt.
 const DC_AUTO_CREATE = (process.env.DISCORD_AUTO_CREATE || 'off').toLowerCase() === 'on';
 
+function dbDiagnose(dir) {
+  const out = s => console.error('[db-diagnose] ' + s);
+  try {
+    for (const f of fs.readdirSync(dir)) {
+      try { const st = fs.statSync(path.join(dir, f)); out(`${f}: ${st.isDirectory() ? 'Ordner' : st.size + ' Bytes'} uid=${st.uid} gid=${st.gid} mode=${(st.mode & 0o777).toString(8)}`); }
+      catch (e) { out(`${f}: Fehler ${e.message}`); }
+    }
+    out('Inhalt gelesen (' + fs.readdirSync(dir).length + ' Einträge)');
+  } catch (e) { out('Ordner lesen: ' + e.message); }
+  try { const t = path.join(dir, '.schreibtest-' + process.pid); fs.writeFileSync(t, 'x'); fs.unlinkSync(t); out('Schreibtest in ' + dir + ': OK'); }
+  catch (e) { out('Schreibtest in ' + dir + ': FEHLER ' + e.message); }
+  try { out('Mount: ' + (fs.readFileSync('/proc/mounts', 'utf8').split('\n').filter(l => l.includes(' ' + dir + ' ')).join(' || ') || 'kein eigener Mount für ' + dir)); }
+  catch (e) { out('Mounts: ' + e.message); }
+  try {
+    const procs = fs.readdirSync('/proc').filter(n => /^\d+$/.test(n)).map(n => { try { return n + ':' + fs.readFileSync('/proc/' + n + '/cmdline', 'utf8').replace(/\0/g, ' ').trim(); } catch { return null; } }).filter(Boolean);
+    out('Prozesse: ' + procs.join(' | '));
+  } catch (e) { out('Prozesse: ' + e.message); }
+}
 function openDatabaseWithRetry(dir) {
   const MAX = 20;
   for (let i = 1; ; i++) {
@@ -177,6 +195,7 @@ function openDatabaseWithRetry(dir) {
     catch (e) {
       let info = '';
       try { const st = fs.statSync(dir); info = ` | ${dir}: uid=${st.uid} gid=${st.gid} mode=${(st.mode & 0o777).toString(8)} | Prozess uid=${process.getuid()} gid=${process.getgid()}`; } catch (e2) { info = ' | ' + dir + ': ' + e2.message; }
+      if (i === 1) dbDiagnose(dir);
       if (i >= MAX || !/unable to open|locked|busy/i.test(String(e && e.message))) throw e;
       console.error(`[db] Öffnen fehlgeschlagen (${e.message})${info} – neuer Versuch ${i}/${MAX} in 3 s`);
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000);
