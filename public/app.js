@@ -580,7 +580,7 @@
     if (isStorno) {
       kv.append(h('div', null, 'Storno zu: ', h('b', null, inv.refNumber)));
       kv.append(h('div', null, 'Storniert von: ', h('b', null, inv.createdByName)));
-      kv.append(h('div', null, 'Grund: ', h('b', null, inv.stornoReason)));
+      kv.append(h('div', null, 'Grund: ', h('b', null, inv.stornoReason), inv.stornoEdited ? h('span', { class: 'hint' }, ' (bearbeitet)') : null));
     }
     if (inv.isTest) kv.append(h('div', { style: 'color:var(--pink)' }, '🧪 ', h('b', null, 'Testkauf'), ' – zählt nicht im Umsatz'));
     if (inv.stornoNumber) kv.append(h('div', { style: 'color:var(--red)' }, '⚠️ Storniert durch ', h('b', null, inv.stornoNumber)));
@@ -625,6 +625,26 @@
         } catch (e) { msg.textContent = e.message; go.disabled = false; }
       });
       nodes.push(h('div', { class: 'stornobox' }, h('b', null, 'Stornieren'), ta, testLbl, msg, go));
+    }
+    // Storno-Grund / Testkauf nachträglich bearbeiten (nur Administratoren, Server prüft zusätzlich)
+    if (admin && isStorno && !opt.receipt) {
+      const ta2 = h('textarea', { maxlength: '300', 'aria-label': 'Storno-Grund bearbeiten' });
+      ta2.value = inv.stornoReason || '';
+      const cb2 = h('input', { type: 'checkbox', id: 'stornoEditTest' });
+      cb2.checked = !!inv.isTest;
+      const lbl2 = h('label', { for: 'stornoEditTest', style: 'display:flex;gap:8px;align-items:center;margin:6px 0;cursor:pointer' }, cb2, 'Testkauf (zählt nicht im Umsatz)');
+      const msg2 = h('div', { class: 'msg err', role: 'alert' });
+      const save = h('button', { class: 'btn sm', type: 'button' }, '💾 Änderung speichern');
+      save.addEventListener('click', async () => {
+        if (ta2.value.trim().length < 5) { msg2.textContent = 'Bitte einen Grund angeben (mind. 5 Zeichen).'; return; }
+        save.disabled = true;
+        try {
+          const r = await api(`/api/invoices/${inv.id}/storno-edit`, { method: 'POST', body: { reason: ta2.value, test: cb2.checked } });
+          showInvoice(r.invoice);
+          refreshAfterChange();
+        } catch (e) { msg2.textContent = e.message; save.disabled = false; }
+      });
+      nodes.push(h('div', { class: 'stornobox' }, h('b', null, 'Storno bearbeiten'), ta2, lbl2, msg2, save));
     }
     nodes.push(h('div', { class: 'dlgfoot' },
       h('button', { class: 'btn sm', type: 'button', onclick: closeDialog }, 'Schließen')));

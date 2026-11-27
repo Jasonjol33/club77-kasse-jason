@@ -435,7 +435,9 @@ const INVOICE_SELECT = `
     (SELECT o.number FROM invoices o WHERE o.id=i.ref_invoice_id) AS ref_number,
     (SELECT s.number FROM invoices s WHERE s.ref_invoice_id=i.id) AS storno_number,
     (SELECT s.id FROM invoices s WHERE s.ref_invoice_id=i.id) AS storno_id,
-    (SELECT s.is_test FROM invoices s WHERE s.ref_invoice_id=i.id) AS storno_is_test,
+    (SELECT COALESCE((SELECT e.is_test FROM storno_edits e WHERE e.storno_id=s.id), s.is_test) FROM invoices s WHERE s.ref_invoice_id=i.id) AS storno_is_test,
+    (SELECT e.reason FROM storno_edits e WHERE e.storno_id=i.id) AS edit_reason,
+    (SELECT e.is_test FROM storno_edits e WHERE e.storno_id=i.id) AS edit_test,
     (SELECT COALESCE(SUM(ABS(x.quantity)),0) FROM invoice_items x WHERE x.invoice_id=i.id) AS item_count
   FROM invoices i`;
 
@@ -445,8 +447,8 @@ function invoiceDTO(r, items) {
     cashierId: r.cashier_id, cashierName: r.cashier_name, createdByName: r.created_by_name,
     subtotal: r.subtotal, discountPercent: r.discount_percent, discountAmount: r.discount_amount,
     discountReason: r.discount_reason, total: r.total, itemCount: r.item_count,
-    refInvoiceId: r.ref_invoice_id, refNumber: r.ref_number || null, stornoReason: r.storno_reason || null,
-    stornoId: r.storno_id || null, stornoNumber: r.storno_number || null, isTest: !!(r.is_test || r.storno_is_test),
+    refInvoiceId: r.ref_invoice_id, refNumber: r.ref_number || null, stornoReason: (r.edit_reason ?? r.storno_reason) || null, stornoEdited: r.edit_reason != null,
+    stornoId: r.storno_id || null, stornoNumber: r.storno_number || null, isTest: !!((r.edit_test ?? r.is_test) || r.storno_is_test),
   };
   if (items) dto.items = items.map(x => ({ productName: x.product_name, category: x.category, unitPrice: x.unit_price, quantity: x.quantity, lineTotal: x.line_total }));
   return dto;
@@ -569,7 +571,7 @@ function purgeUser(id) {
 function filterSql({ from, to, cashier }, { liveOnly = false } = {}) {
   const w = [], a = [];
   // Summen: Rechnungen gelöschter Konten zählen nicht mit (die Rechnungen selbst bleiben in Liste/Export erhalten)
-  if (liveOnly) { w.push('EXISTS (SELECT 1 FROM users u WHERE u.id=i.cashier_id)'); w.push("i.is_test=0 AND NOT EXISTS (SELECT 1 FROM invoices t WHERE t.ref_invoice_id=i.id AND t.is_test=1)"); } // Testkäufe (Storno als Testkauf markiert) zählen mit Rechnung nicht im Umsatz
+  if (liveOnly) { w.push('EXISTS (SELECT 1 FROM users u WHERE u.id=i.cashier_id)'); w.push(`COALESCE((SELECT e.is_test FROM storno_edits e WHERE e.storno_id=i.id), i.is_test)=0 AND NOT EXISTS (SELECT 1 FROM invoices t WHERE t.ref_invoice_id=i.id AND COALESCE((SELECT e.is_test FROM storno_edits e WHERE e.storno_id=t.id), t.is_test)=1)`); } // Testkäufe (Storno als Testkauf markiert) zählen mit Rechnung nicht im Umsatz
   if (from) { w.push('i.business_day>=?'); a.push(from); }
   if (to) { w.push('i.business_day<=?'); a.push(to); }
   if (cashier) { w.push('i.cashier_id=?'); a.push(cashier); }
@@ -943,6 +945,25 @@ route('POST', /^\/api\/invoices\/(\d+)\/storno$/, { admin: true }, async ctx => 
   ctx.json(201, { invoice: inv });
 });
 
+/** Storno-Grund und Testkauf-Markierung nachträglich ändern (nur Administratoren). Die Stornobuchung selbst bleibt unverändert, die Änderung wird separat gespeichert und im Audit-Log protokolliert. */
+route('POST', /^\/api\/invoices\/(\d+)\/storno-edit$/, { admin: true }, async ctx => {
+  const body = await ctx.body();
+  const id = parseId(ctx.params[0]);
+  const reason = cleanText(body.reason, 300);
+  if (reason.length < 5) throw bad('Bitte einen Storno-Grund angeben (mindestens 5 Zeichen).');
+  if (typeof body.test !== 'boolean') throw bad('Ungültige Testkauf-Angabe.');
+  transaction(db, () => {
+    const st = db.prepare('SELECT id FROM invoices WHERE id=? AND kind=\'storno\'').get(id);
+    if (!st) throw new HttpError(404, 'Stornobuchung nicht gefunden.');
+  });
+  const before = loadInvoice(id);
+  db.prepare(`INSERT INTO storno_edits(storno_id,reason,is_test,edited_by,edited_by_name,edited_at) VALUES (?,?,?,?,?,?)
+              ON CONFLICT(storno_id) DO UPDATE SET reason=excluded.reason, is_test=excluded.is_test, edited_by=excluded.edited_by, edited_by_name=excluded.edited_by_name, edited_at=excluded.edited_at`)
+    .run(id, reason, body.test ? 1 : 0, ctx.user.id, ctx.user.username, nowIso());
+  audit(ctx.user, 'storno.edit', `${before.number}: Grund „${before.stornoReason}“ → „${reason}“; Testkauf ${before.isTest ? 'ja' : 'nein'} → ${body.test ? 'ja' : 'nein'}`, ctx.ip);
+  ctx.json(200, { invoice: loadInvoice(id) });
+});
+
 /** Entfernt eine Menge eines Produkts aus dem eigenen Tagesumsatz des heutigen Geschäftstags (als Korrekturbuchung, nachvollziehbar im Audit-Log). */
 route('POST', /^\/api\/corrections$/, {}, async ctx => {
   const body = await ctx.body();
@@ -1166,7 +1187,7 @@ route('GET', /^\/api\/admin\/export\.csv$/, { admin: true }, ctx => {
     const d = new Date(r.created_at);
     const items = itemsStmt.all(r.id).map(x => `${x.quantity}x ${x.product_name}`).join(', ');
     lines.push([r.number, r.kind === 'storno' ? 'Storno' : 'Rechnung', dFmt.format(d), tFmt.format(d), r.business_day, r.cashier_name, items,
-      r.subtotal, r.discount_percent, r.discount_amount, r.discount_reason, r.total, r.ref_number || '', r.storno_reason || '', r.kind === 'storno' ? r.created_by_name : ''].map(cell).join(';'));
+      r.subtotal, r.discount_percent, r.discount_amount, r.discount_reason, r.total, r.ref_number || '', (r.edit_reason ?? r.storno_reason) || '', r.kind === 'storno' ? r.created_by_name : ''].map(cell).join(';'));
   }
   audit(ctx.user, 'export.csv', `${rows.length} Zeilen`, ctx.ip);
   res_csv(ctx.res, '\ufeff' + lines.join('\r\n') + '\r\n');
